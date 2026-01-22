@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Minecraft Mobile Day/Night</title>
+<style>
+  body { margin:0; overflow:hidden; touch-action:none; font-family:sans-serif; background:#000; }
+  canvas { display:block; }
+  #ui-container { position:fixed; top:0; left:0; width:100%; height:100%; pointer-events:none; }
+  .btn { 
+    pointer-events:auto; position:absolute; background:rgba(0,0,0,0.6); 
+    color:white; border:2px solid #fff; border-radius:12px; width:70px; height:70px; 
+    display:flex; align-items:center; justify-content:center; user-select:none; font-weight:bold;
+  }
+  #joystick-base { 
+    position:absolute; bottom:40px; left:40px; width:120px; height:120px; 
+    background:rgba(255,255,255,0.1); border:2px solid rgba(255,255,255,0.3); border-radius:50%; pointer-events:auto;
+  }
+  #joystick-stick { 
+    position:absolute; top:35px; left:35px; width:50px; height:50px; 
+    background:rgba(255,255,255,0.4); border-radius:50%; 
+  }
+  #btn-jump { bottom:140px; right:30px; }
+  #btn-place { bottom:50px; right:110px; background:rgba(34, 139, 34, 0.7); }
+  #btn-break { bottom:50px; right:30px; background:rgba(178, 34, 34, 0.7); }
+  #inventory {
+    position:absolute; bottom:15px; left:50%; transform:translateX(-50%);
+    display:flex; gap:8px; background:rgba(0,0,0,0.5); padding:8px; border-radius:8px; 
+    overflow-x:auto; max-width:80%; pointer-events:auto;
+  }
+  .block-icon { width:45px; height:45px; border:2px solid #555; flex-shrink:0; background-size:cover; image-rendering:pixelated; }
+  .selected { border:3px solid #fff; box-shadow: 0 0 10px #fff; }
+</style>
+</head>
+<body>
+
+<div id="ui-container">
+  <div id="joystick-base"><div id="joystick-stick"></div></div>
+  <div id="btn-jump" class="btn">JUMP</div>
+  <div id="btn-place" class="btn">BUILD</div>
+  <div id="btn-break" class="btn">DIG</div>
+  <div id="inventory"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net"></script>
+
+<script>
+// --- Configuration & Textures ---
+const TEXTURE_URLS = {
+  grass: 'https://threejs.org',
+  dirt: 'https://raw.githubusercontent.com',
+  cobble: 'https://raw.githubusercontent.com',
+  oak: 'https://raw.githubusercontent.com'
+};
+
+const blockTypes = [
+  { name: 'Grass', url: TEXTURE_URLS.grass },
+  { name: 'Dirt', url: TEXTURE_URLS.dirt },
+  { name: 'Stone', url: TEXTURE_URLS.cobble },
+  { name: 'Wood', url: TEXTURE_URLS.oak }
+];
+
+let selectedIdx = 0;
+const blocks = [];
+const loader = new THREE.TextureLoader();
+
+// --- Core Scene, Camera, Renderer ---
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+camera.position.set(0, 2.5, 10);
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(window.devicePixelRatio);
+document.body.appendChild(renderer.domElement);
+
+// --- Lighting & Day/Night Cycle Setup ---
+const ambientLight = new THREE.AmbientLight(0x444444, 1);
+scene.add(ambientLight);
+
+const sunLight = new THREE.DirectionalLight(0xffffff, 1);
+scene.add(sunLight);
+
+let timeOfDay = 0; // 0 to 24000 ticks in Minecraft terms
+const dayDuration = 60; // 60 seconds for a full day/night cycle
+const daySpeed = 24000 / dayDuration; // Ticks per second
+
+function updateDayNightCycle(deltaTime) {
+  timeOfDay += deltaTime * daySpeed;
+  timeOfDay %= 24000; // Loop the time
+
+  // Calculate sun angle: from 0 (sunrise) to 24000 (next sunrise)
+  // Maps 0-24000 to an angle from PI to 3*PI (below to above the horizon and back)
+  const angle = (timeOfDay / 24000) * Math.PI * 2 + Math.PI;
+
+  sunLight.position.x = Math.cos(angle) * 50;
+  sunLight.position.y = Math.sin(angle) * 50;
+  sunLight.position.z = 10;
+  sunLight.lookAt(scene.position);
+
+  // Adjust light intensity and sky color based on time
+  let lightIntensity = Math.sin(angle) * 1.5 + 0.5; // range from -1 to 2
+  lightIntensity = Math.max(0.1, Math.min(1.5, lightIntensity)); // Clamp intensity
+
+  sunLight.intensity = lightIntensity;
+  ambientLight.intensity = Math.max(0.4, lightIntensity * 0.5);
+
+  // Simple sky color change (blue day, dark night)
+  const dayColor = new THREE.Color(0x87ceeb);
+  const nightColor = new THREE.Color(0x0a0a2a);
+  // Mix colors based on how "up" the sun is (0=horizon, >0 is up)
+  const sunHeightFactor = Math.max(0, Math.sin(angle)); 
+  scene.background.lerpColors(nightColor, dayColor, sunHeightFactor);
+}
+
+
+// --- Functions (addBlock, UI setup, Controls, Physics stay the same) ---
+function getMaterial(url) {
+  const tex = loader.load(url);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  return new THREE.MeshStandardMaterial({ map: tex });
+}
+
+function addBlock(x, y, z, typeIdx) {
+  const material = getMaterial(blockTypes[typeIdx].url);
+  const cube = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), material);
+  cube.position.set(Math.round(x), Math.round(y), Math.round(z));
+  scene.add(cube);
+  blocks.push(cube);
+}
+
+// UI Setup (same as previous)
+const invEl = document.getElementById('inventory');
+blockTypes.forEach((b, i) => {
+  const div = document.createElement('div');
+  div.className = `block-icon ${i === 0 ? 'selected' : ''}`;
+  div.style.backgroundImage = `url(${b.url})`;
+  div.onclick = () => {
+    document.querySelectorAll('.block-icon').forEach(el => el.classList.remove('selected'));
+    div.classList.add('selected');
+    selectedIdx = i;
+  };
+  invEl.appendChild(div);
+});
+
+// Controls & Physics (same as previous)
+let move = { f:0, s:0 }, look = { lon:0, lat:0 }, velocity = new THREE.Vector3(), canJump = true;
+let isTouching = false, prevX, prevY;
+
+window.addEventListener('touchstart', e => { if(e.target.tagName==='CANVAS'){ isTouching=true; prevX=e.touches.pageX; prevY=e.touches.pageY; }});
+window.addEventListener('touchmove', e => {
+  if(!isTouching) return;
+  look.lon -= (e.touches.pageX - prevX) * 0.3;
+  look.lat = Math.max(-85, Math.min(85, look.lat - (e.touches.pageY - prevY) * 0.3));
+  prevX = e.touches.pageX; prevY = e.touches.pageY;
+});
+window.addEventListener('touchend', () => isTouching = false);
+
+// Joystick
+const base = document.getElementById('joystick-base'), stick = document.getElementById('joystick-stick');
+base.addEventListener('touchmove', e => {
+  e.preventDefault();
+  const rect = base.getBoundingClientRect(), cx = rect.left + 60, cy = rect.top + 60;
+  const dx = e.touches.pageX - cx, dy = e.touches.pageY - cy;
+  const dist = Math.min(50, Math.sqrt(dx*dx + dy*dy)), angle = Math.atan2(dy, dx);
+  stick.style.transform = `translate(${Math.cos(angle)*dist}px, ${Math.sin(angle)*dist}px)`;
+  move.f = -Math.sin(angle) * (dist/50); move.s = Math.cos(angle) * (dist/50);
+});
+base.addEventListener('touchend', () => { stick.style.transform = `translate(0,0)`; move.f=0; move.s=0; });
+
+// Action Buttons
+document.getElementById('btn-jump').ontouchstart = (e) => { e.preventDefault(); if(canJump){ velocity.y=0.2; canJump=false; }};
+document.getElementById('btn-break').ontouchstart = (e) => {
+  e.preventDefault();
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera({x:0, y:0}, camera);
+  const hits = ray.intersectObjects(blocks);
+  if(hits.length > 0) { scene.remove(hits.object); blocks.splice(blocks.indexOf(hits.object), 1); }
+};
+document.getElementById('btn-place').ontouchstart = (e) => {
+  e.preventDefault();
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera({x:0, y:0}, camera);
+  const hits = ray.intersectObjects(blocks);
+  if(hits.length > 0) {
+    const p = hits.point.add(hits.face.normal.multiplyScalar(0.5));
+    addBlock(p.x, p.y, p.z, selectedIdx);
+  }
+};
+
+// Start World (Ground Plane)
+for(let i=-5; i<=5; i++) for(let j=-5; j<=5; j++) addBlock(i, 0, j, 0);
+
+// Animate loop updated with Day/Night logic
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const deltaTime = clock.getDelta(); // Time elapsed since last frame
+
+  updateDayNightCycle(deltaTime); // NEW: Update the sun's position and colors
+
+  // Apply Look & Movement
+  camera.rotation.order = 'YXZ';
+  camera.rotation.y = THREE.MathUtils.degToRad(look.lon);
+  camera.rotation.x = THREE.MathUtils.degToRad(look.lat);
+  camera.translateZ(-move.f * 0.15); camera.translateX(move.s * 0.15);
+  velocity.y -= 0.01; camera.position.y += velocity.y;
+  if(camera.position.y < 2.5) { camera.position.y = 2.5; velocity.y = 0; canJump = true; }
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
